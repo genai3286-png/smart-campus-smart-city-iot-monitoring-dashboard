@@ -1,16 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { DEMO_SENSORS } from "@smart-campus/contracts";
 import { WebSocket, WebSocketServer } from "ws";
-import { simulateTemperature } from "../../simulator/src/temperature.js";
-import { TemperatureMonitor } from "./monitor.js";
+import { simulateTelemetry } from "../../simulator/src/telemetry.js";
+import { TelemetryMonitor } from "./monitor.js";
 
 const host = "127.0.0.1";
 const configuredPort = Number(process.env.PORT ?? 3000);
 const dashboard = new URL("../../dashboard/dist/", import.meta.url);
 const wsServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
 
-const monitor = new TemperatureMonitor((event) => {
+const monitor = new TelemetryMonitor((event) => {
   const message = JSON.stringify(event);
   for (const client of wsServer.clients) {
     if (client.readyState !== WebSocket.OPEN) continue;
@@ -129,15 +130,18 @@ server.on("upgrade", (request, socket, head) => {
   });
 });
 
-function publishSample(): void {
-  monitor.ingest(simulateTemperature(monitor.nextSequence, Date.now()));
+function publishSamples(): void {
+  const now = Date.now();
+  for (const sensor of Object.values(DEMO_SENSORS)) {
+    monitor.ingest(simulateTelemetry(sensor, monitor.nextSequence(sensor.id), now));
+  }
 }
 
 server.listen(configuredPort, host, () => {
   const address = server.address();
   const port = typeof address === "object" && address !== null ? address.port : configuredPort;
-  publishSample();
-  const simulator = setInterval(publishSample, 1000);
+  publishSamples();
+  const simulator = setInterval(publishSamples, 1000);
   console.log(`Smart Campus IoT · http://${host}:${port}`);
 
   const shutdown = () => {

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
-  ALERT_LIMIT, SCHEMA_VERSION, SERVER_ROOM_SENSOR, TELEMETRY_LIMIT
+  ALERT_LIMIT, DEMO_SENSORS, SCHEMA_VERSION, TELEMETRY_LIMIT
 } from "@smart-campus/contracts";
 import type {
-  Alert, AlertSeverity, DashboardEvent, DashboardSnapshotEvent,
+  Alert, AlertSeverity, DashboardEvent, DashboardSnapshotEvent, DemoSensor,
   RealtimeEvent, TelemetryMessage, TelemetryRecord
 } from "@smart-campus/contracts";
 
@@ -13,15 +13,18 @@ const telemetryFields = [
   "unit", "value", "timestampMs", "sequence"
 ];
 
-type TemperatureMessage = TelemetryMessage<"temperature_c">;
-type TemperatureRecord = TelemetryRecord<"temperature_c">;
-type TemperatureAlert = Alert<"temperature_c">;
+interface SensorStream {
+  readonly sensor: DemoSensor;
+  readonly telemetry: TelemetryRecord[];
+  readonly alerts: Alert[];
+  lastAlertBroadcastAtMs: number;
+}
 
 type IngestResult =
   | { readonly accepted: true }
   | { readonly accepted: false; readonly reason: "schema_validation_failed" | "duplicate_message" | "out_of_order" };
 
-function isTemperatureMessage(input: unknown): input is TemperatureMessage {
+function hasTelemetryShape(input: unknown): input is TelemetryMessage {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
 
   const point = input as Record<string, unknown>;
@@ -30,10 +33,10 @@ function isTemperatureMessage(input: unknown): input is TemperatureMessage {
     && point.schemaVersion === SCHEMA_VERSION
     && point.type === "telemetry"
     && typeof point.messageId === "string" && uuidPattern.test(point.messageId)
-    && point.sensorId === SERVER_ROOM_SENSOR.id
-    && point.metric === SERVER_ROOM_SENSOR.metric
-    && point.unit === SERVER_ROOM_SENSOR.unit
-    && typeof point.value === "number" && point.value >= -40 && point.value <= 100
+    && typeof point.sensorId === "string"
+    && (point.metric === "temperature_c" || point.metric === "power_kw")
+    && (point.unit === "celsius" || point.unit === "kilowatt")
+    && typeof point.value === "number" && Number.isFinite(point.value)
     && typeof point.timestampMs === "number" && Number.isSafeInteger(point.timestampMs)
     && point.timestampMs > 0 && point.timestampMs <= 8_640_000_000_000_000
     && typeof point.sequence === "number" && Number.isSafeInteger(point.sequence)
@@ -48,59 +51,74 @@ function realtimeEvent<Type extends string, Data>(
   return { schemaVersion: SCHEMA_VERSION, eventId: randomUUID(), type, occurredAtMs, data };
 }
 
-export class TemperatureMonitor {
-  private readonly telemetry: TemperatureRecord[] = [];
-  private readonly alerts: TemperatureAlert[] = [];
-  private lastAlertBroadcastAtMs = 0;
+export class TelemetryMonitor {
+  private readonly streams = new Map<string, SensorStream>(
+    Object.values(DEMO_SENSORS).map((sensor) => [
+      sensor.id, { sensor, telemetry: [], alerts: [], lastAlertBroadcastAtMs: 0 }
+    ])
+  );
 
   constructor(private readonly broadcast: (event: DashboardEvent) => void) {}
 
-  get nextSequence(): number {
-    return (this.telemetry.at(-1)?.sequence ?? 0) + 1;
+  nextSequence(sensorId: DemoSensor["id"]): number {
+    return (this.streams.get(sensorId)?.telemetry.at(-1)?.sequence ?? 0) + 1;
   }
 
   snapshot(): DashboardSnapshotEvent {
-    return realtimeEvent("dashboard.snapshot", {
-      telemetry: [...this.telemetry],
-      alerts: [...this.alerts]
-    }, Date.now());
+    const streams = [...this.streams.values()];
+    const telemetry = streams.flatMap((stream) => stream.telemetry)
+      .sort((a, b) => a.receivedAtMs - b.receivedAtMs);
+    const alerts = streams.flatMap((stream) => stream.alerts)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    return realtimeEvent("dashboard.snapshot", { telemetry, alerts }, Date.now());
   }
 
   ingest(input: unknown): IngestResult {
-    if (!isTemperatureMessage(input)) {
+    if (!hasTelemetryShape(input)) {
       return { accepted: false, reason: "schema_validation_failed" };
     }
 
-    if (this.telemetry.some((point) => point.messageId === input.messageId)) {
-      return { accepted: false, reason: "duplicate_message" };
+    const stream = this.streams.get(input.sensorId);
+    if (!stream || input.metric !== stream.sensor.metric || input.unit !== stream.sensor.unit
+      || input.value < stream.sensor.minValue || input.value > stream.sensor.maxValue) {
+      return { accepted: false, reason: "schema_validation_failed" };
     }
 
-    if (input.sequence < this.nextSequence) {
+    const messageId = input.messageId.toLowerCase();
+    for (const { telemetry } of this.streams.values()) {
+      if (telemetry.some((point) => point.messageId === messageId)) {
+        return { accepted: false, reason: "duplicate_message" };
+      }
+    }
+
+    if (input.sequence < this.nextSequence(stream.sensor.id)) {
       return { accepted: false, reason: "out_of_order" };
     }
 
     const receivedAtMs = Date.now();
-    const point: TemperatureRecord = {
+    const point: TelemetryRecord = {
       ...input,
+      messageId,
       receivedAtMs,
       quality: Math.abs(receivedAtMs - input.timestampMs) > 30_000 ? "suspect" : "good",
       isOutOfOrder: false
     };
-    this.telemetry.push(point);
-    if (this.telemetry.length > TELEMETRY_LIMIT) this.telemetry.shift();
+    stream.telemetry.push(point);
+    if (stream.telemetry.length > TELEMETRY_LIMIT) stream.telemetry.shift();
 
     this.broadcast(realtimeEvent("telemetry.update", point, receivedAtMs));
-    this.evaluateThreshold(point);
+    this.evaluateThreshold(stream, point);
     return { accepted: true };
   }
 
-  private evaluateThreshold(point: TemperatureRecord): void {
+  private evaluateThreshold(stream: SensorStream, point: TelemetryRecord): void {
+    const { sensor, alerts } = stream;
     const { value, receivedAtMs: now } = point;
     let severity: AlertSeverity | undefined;
-    if (value >= SERVER_ROOM_SENSOR.criticalCelsius) severity = "critical";
-    else if (value >= SERVER_ROOM_SENSOR.warningCelsius) severity = "warning";
+    if (value >= sensor.criticalAbove) severity = "critical";
+    else if (value >= sensor.warningAbove) severity = "warning";
 
-    const active = this.alerts[0]?.status === "open" ? this.alerts[0] : undefined;
+    const active = alerts[0]?.status === "open" ? alerts[0] : undefined;
     if (active && active.severity === severity) {
       const updated = {
         ...active,
@@ -108,27 +126,27 @@ export class TemperatureMonitor {
         occurrences: active.occurrences + 1,
         updatedAtMs: now
       };
-      this.alerts[0] = updated;
-      if (now - this.lastAlertBroadcastAtMs >= 5000) {
-        this.lastAlertBroadcastAtMs = now;
+      alerts[0] = updated;
+      if (now - stream.lastAlertBroadcastAtMs >= 5000) {
+        stream.lastAlertBroadcastAtMs = now;
         this.broadcast(realtimeEvent("alert.update", updated, now));
       }
       return;
     }
 
     if (active) {
-      const resolved: TemperatureAlert = {
+      const resolved: Alert = {
         ...active, status: "resolved", updatedAtMs: now, resolvedAtMs: now
       };
-      this.alerts[0] = resolved;
+      alerts[0] = resolved;
       this.broadcast(realtimeEvent("alert.resolved", resolved, now));
     }
     if (!severity) return;
 
     const critical = severity === "critical";
     const rule = critical ? "threshold_critical" : "threshold_warning";
-    const threshold = critical ? SERVER_ROOM_SENSOR.criticalCelsius : SERVER_ROOM_SENSOR.warningCelsius;
-    const alert: TemperatureAlert = {
+    const threshold = critical ? sensor.criticalAbove : sensor.warningAbove;
+    const alert: Alert = {
       id: randomUUID(),
       dedupeKey: `${point.sensorId}:${point.metric}:${rule}`,
       sensorId: point.sensorId,
@@ -140,11 +158,11 @@ export class TemperatureMonitor {
       updatedAtMs: now,
       latestValue: value,
       occurrences: 1,
-      message: `Nhiệt độ đạt ngưỡng ${threshold} °C`
+      message: `${sensor.label} đạt ngưỡng ${threshold} ${sensor.unitLabel}`
     };
-    this.alerts.unshift(alert);
-    if (this.alerts.length > ALERT_LIMIT) this.alerts.pop();
-    this.lastAlertBroadcastAtMs = now;
+    alerts.unshift(alert);
+    if (alerts.length > ALERT_LIMIT) alerts.pop();
+    stream.lastAlertBroadcastAtMs = now;
     this.broadcast(realtimeEvent("alert.open", alert, now));
   }
 }

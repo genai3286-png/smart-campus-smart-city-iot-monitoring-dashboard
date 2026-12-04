@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
-import { SERVER_ROOM_SENSOR, TELEMETRY_LIMIT } from "@smart-campus/contracts";
-import type { TelemetryRecord } from "@smart-campus/contracts";
+import { TELEMETRY_LIMIT } from "@smart-campus/contracts";
+import type { DemoSensor, TelemetryRecord } from "@smart-campus/contracts";
 
 const clock = new Intl.DateTimeFormat("vi-VN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
 });
 
-function drawChart(canvas: HTMLCanvasElement, points: readonly TelemetryRecord[]) {
+function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, points: readonly TelemetryRecord[]) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (width < 120 || height < 100) return;
@@ -19,20 +19,22 @@ function drawChart(canvas: HTMLCanvasElement, points: readonly TelemetryRecord[]
   ctx.scale(ratio, ratio);
   ctx.font = "12px system-ui, sans-serif";
 
-  const left = 42;
+  const left = 52;
   const right = width - 20;
   const top = 16;
   const bottom = height - 32;
   const values = points.map((point) => point.value);
-  const min = Math.floor(Math.min(20, ...values) / 4) * 4;
-  const max = Math.ceil(Math.max(36, ...values) / 4) * 4;
+  const { warningAbove, criticalAbove } = sensor;
+  const stepSize = criticalAbove - warningAbove;
+  const min = Math.min(warningAbove - 2 * stepSize, ...values);
+  const max = Math.max(criticalAbove + stepSize, ...values);
   const y = (value: number) => bottom - (value - min) / (max - min) * (bottom - top);
 
   for (let step = 0; step <= 4; step += 1) {
     const value = min + (max - min) * step / 4;
     ctx.fillStyle = "#9cacc4";
     ctx.textAlign = "right";
-    ctx.fillText(String(value), left - 10, y(value) + 4);
+    ctx.fillText(Number.isInteger(value) ? String(value) : value.toFixed(1), left - 10, y(value) + 4);
     ctx.strokeStyle = "#24334b";
     ctx.beginPath();
     ctx.moveTo(left, y(value));
@@ -54,8 +56,7 @@ function drawChart(canvas: HTMLCanvasElement, points: readonly TelemetryRecord[]
     }
   }
 
-  const { warningCelsius, criticalCelsius } = SERVER_ROOM_SENSOR;
-  for (const [value, color] of [[warningCelsius, "#e9ad63"], [criticalCelsius, "#fb818e"]] as const) {
+  for (const [value, color] of [[warningAbove, "#e9ad63"], [criticalAbove, "#fb818e"]] as const) {
     ctx.strokeStyle = color;
     ctx.setLineDash([5, 6]);
     ctx.beginPath();
@@ -97,19 +98,22 @@ function drawChart(canvas: HTMLCanvasElement, points: readonly TelemetryRecord[]
   ctx.fill();
 }
 
-export function TemperatureChart({ points }: { readonly points: readonly TelemetryRecord[] }) {
+export function TelemetryChart({ sensor, points }: {
+  readonly sensor: DemoSensor;
+  readonly points: readonly TelemetryRecord[];
+}) {
   const chart = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const canvas = chart.current;
     if (!canvas) return;
-    const redraw = () => drawChart(canvas, points);
+    const redraw = () => drawChart(canvas, sensor, points);
     const observer = new ResizeObserver(redraw);
     observer.observe(canvas);
     redraw();
     return () => observer.disconnect();
-  }, [points]);
+  }, [points, sensor]);
 
-  return <canvas ref={chart} className="temperature-chart" role="img"
-    aria-label="Biểu đồ nhiệt độ theo thời gian nhận mẫu, tính bằng độ C" />;
+  return <canvas ref={chart} className="telemetry-chart" role="img"
+    aria-label={`${sensor.label} theo thời gian nhận mẫu (${sensor.unitLabel})`} />;
 }

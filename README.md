@@ -4,7 +4,7 @@ Nền tảng MVP để mô phỏng cảm biến hạ tầng trong campus, phát 
 
 > Mục tiêu của phiên bản đầu: chạy được **2 loại telemetry** - nhiệt độ phòng máy chủ và công suất điện - từ simulator đến dashboard qua WebSocket, có cảnh báo ngưỡng và lịch sử ngắn hạn.
 
-## Chạy bản demo đầu tiên
+## Chạy bản demo
 
 Trong thư mục repo, dùng Node.js 22.12 trở lên.
 
@@ -13,14 +13,14 @@ npm ci
 npm run dev
 ```
 
-Mở [dashboard local](http://127.0.0.1:3000). Simulator phát một mẫu nhiệt độ mỗi giây và lặp lại một chu kỳ đi qua ngưỡng cảnh báo **28 °C**, ngưỡng nguy cấp **32 °C**, rồi trở về mức bình thường.
+Mở [dashboard local](http://127.0.0.1:3000). Simulator phát một mẫu nhiệt độ phòng máy chủ và một mẫu công suất điện Tòa A mỗi giây. Mỗi cảm biến lặp lại một chu kỳ qua các ngưỡng ở mục 4 rồi trở về mức bình thường.
 
-- `GET /api/health` kiểm tra API. `POST /api/telemetry` nhận JSON mẫu bên dưới với `messageId` mới, `timestampMs` hiện tại và `sequence` lớn hơn mẫu đã nhận.
-- `/ws` gửi `dashboard.snapshot` với tối đa 60 mẫu và 8 cảnh báo lúc kết nối, sau đó phát các sự kiện cập nhật. Biểu đồ dùng thời điểm API nhận mẫu.
+- `GET /api/health` kiểm tra API. `POST /api/telemetry` nhận JSON với `messageId` mới, `timestampMs` hiện tại và `sequence` lớn hơn mẫu gần nhất của cùng cảm biến. API kiểm tra cặp cảm biến, metric và đơn vị đo trước khi nhận mẫu.
+- `/ws` gửi `dashboard.snapshot` với tối đa 60 mẫu và 8 cảnh báo **cho mỗi cảm biến** khi kết nối, sau đó phát các sự kiện cập nhật. Hai biểu đồ dùng thời điểm API nhận mẫu.
 - Để kiểm tra kết nối lại, giữ dashboard mở, dừng API bằng Ctrl+C rồi chạy `npm start`. Dashboard giữ các điểm đang hiển thị khi mất kết nối và đồng bộ lại từ API khi kết nối thành công.
 - `npm run typecheck` kiểm tra TypeScript. `npm run build` tạo bản build dashboard.
 
-Demo dùng một cảm biến và lưu dữ liệu trong RAM của API. Khi API khởi động lại, lịch sử bắt đầu lại. Các mục kiến trúc bên dưới mô tả MVP dự kiến, bao gồm cảm biến công suất điện, PostgreSQL và Redis.
+Demo lưu dữ liệu trong RAM của API. Khi API khởi động lại, lịch sử bắt đầu lại. Các mục kiến trúc bên dưới mô tả MVP dự kiến, bao gồm PostgreSQL và Redis.
 
 ## 1. Nguyên tắc kiến trúc
 
@@ -87,6 +87,7 @@ smart-campus-iot/
 
 Schema bắt buộc kiểm tra trước khi vào pipeline:
 
+- Công suất điện dùng `sensorId: "building-a-main-power"`, `metric: "power_kw"` và `unit: "kilowatt"`. Nhiệt độ dùng cấu hình trong ví dụ trên.
 - `messageId` là UUID, dùng để dedupe trong một cửa sổ thời gian.
 - `sensorId`, `metric`, `unit` phải thuộc allow-list đã đăng ký.
 - `value` phải là số hữu hạn và nằm trong miền vật lý hợp lệ; JSON thiếu trường, sai kiểu hoặc thừa cấu trúc quan trọng bị từ chối.

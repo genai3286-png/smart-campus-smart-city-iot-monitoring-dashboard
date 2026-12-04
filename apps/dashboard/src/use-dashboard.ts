@@ -1,33 +1,57 @@
 import { useEffect, useState } from "react";
 import { ALERT_LIMIT, SCHEMA_VERSION, TELEMETRY_LIMIT } from "@smart-campus/contracts";
-import type { Alert, DashboardEvent, TelemetryRecord } from "@smart-campus/contracts";
+import type { Alert, DashboardEvent, Metric, TelemetryRecord } from "@smart-campus/contracts";
 
 type Connection = "connecting" | "connected" | "reconnecting";
 
 interface DashboardData {
-  readonly telemetry: readonly TelemetryRecord[];
-  readonly alerts: readonly Alert[];
+  readonly telemetry: Readonly<Record<Metric, readonly TelemetryRecord[]>>;
+  readonly alerts: Readonly<Record<Metric, readonly Alert[]>>;
+}
+
+function groupByMetric<Item extends { readonly metric: Metric }>(items: readonly Item[]) {
+  return {
+    temperature_c: items.filter((item) => item.metric === "temperature_c"),
+    power_kw: items.filter((item) => item.metric === "power_kw")
+  };
 }
 
 function applyEvent(previous: DashboardData, event: DashboardEvent): DashboardData {
   switch (event.type) {
-    case "dashboard.snapshot":
+    case "dashboard.snapshot": {
+      const telemetry = groupByMetric(event.data.telemetry);
+      const alerts = groupByMetric(event.data.alerts);
       return {
-        telemetry: event.data.telemetry.slice(-TELEMETRY_LIMIT),
-        alerts: event.data.alerts.slice(0, ALERT_LIMIT)
+        telemetry: {
+          temperature_c: telemetry.temperature_c.slice(-TELEMETRY_LIMIT),
+          power_kw: telemetry.power_kw.slice(-TELEMETRY_LIMIT)
+        },
+        alerts: {
+          temperature_c: alerts.temperature_c.slice(0, ALERT_LIMIT),
+          power_kw: alerts.power_kw.slice(0, ALERT_LIMIT)
+        }
       };
-    case "telemetry.update":
+    }
+    case "telemetry.update": {
+      const { metric } = event.data;
       return {
         ...previous,
-        telemetry: [...previous.telemetry, event.data].slice(-TELEMETRY_LIMIT)
+        telemetry: {
+          ...previous.telemetry,
+          [metric]: [...previous.telemetry[metric], event.data].slice(-TELEMETRY_LIMIT)
+        }
       };
+    }
     case "alert.open":
     case "alert.update":
-    case "alert.resolved":
+    case "alert.resolved": {
+      const { metric, id } = event.data;
+      const series = previous.alerts[metric].filter((alert) => alert.id !== id);
       return {
         ...previous,
-        alerts: [event.data, ...previous.alerts.filter((alert) => alert.id !== event.data.id)].slice(0, ALERT_LIMIT)
+        alerts: { ...previous.alerts, [metric]: [event.data, ...series].slice(0, ALERT_LIMIT) }
       };
+    }
     default:
       return previous;
   }
@@ -35,7 +59,10 @@ function applyEvent(previous: DashboardData, event: DashboardEvent): DashboardDa
 
 export function useDashboard() {
   const [connection, setConnection] = useState<Connection>("connecting");
-  const [data, setData] = useState<DashboardData>({ telemetry: [], alerts: [] });
+  const [data, setData] = useState<DashboardData>({
+    telemetry: { temperature_c: [], power_kw: [] },
+    alerts: { temperature_c: [], power_kw: [] }
+  });
 
   useEffect(() => {
     const url = new URL("/ws", window.location.href);

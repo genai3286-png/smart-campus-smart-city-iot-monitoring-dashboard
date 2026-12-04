@@ -4,6 +4,24 @@ Nền tảng MVP để mô phỏng cảm biến hạ tầng trong campus, phát 
 
 > Mục tiêu của phiên bản đầu: chạy được **2 loại telemetry** - nhiệt độ phòng máy chủ và công suất điện - từ simulator đến dashboard qua WebSocket, có cảnh báo ngưỡng và lịch sử ngắn hạn.
 
+## Chạy bản demo đầu tiên
+
+Trong thư mục repo, dùng Node.js 22.12 trở lên.
+
+```powershell
+npm ci
+npm run dev
+```
+
+Mở [dashboard local](http://127.0.0.1:3000). Simulator phát một mẫu nhiệt độ mỗi giây và lặp lại một chu kỳ đi qua ngưỡng cảnh báo **28 °C**, ngưỡng nguy cấp **32 °C**, rồi trở về mức bình thường.
+
+- `GET /api/health` kiểm tra API. `POST /api/telemetry` nhận JSON mẫu bên dưới với `messageId` mới, `timestampMs` hiện tại và `sequence` lớn hơn mẫu đã nhận.
+- `/ws` gửi `dashboard.snapshot` với tối đa 60 mẫu và 8 cảnh báo lúc kết nối, sau đó phát các sự kiện cập nhật. Biểu đồ dùng thời điểm API nhận mẫu.
+- Để kiểm tra kết nối lại, giữ dashboard mở, dừng API bằng Ctrl+C rồi chạy `npm start`. Dashboard giữ các điểm đang hiển thị khi mất kết nối và đồng bộ lại từ API khi kết nối thành công.
+- `npm run typecheck` kiểm tra TypeScript. `npm run build` tạo bản build dashboard.
+
+Demo dùng một cảm biến và lưu dữ liệu trong RAM của API. Khi API khởi động lại, lịch sử bắt đầu lại. Các mục kiến trúc bên dưới mô tả MVP dự kiến, bao gồm cảm biến công suất điện, PostgreSQL và Redis.
+
 ## 1. Nguyên tắc kiến trúc
 
 Hệ thống ưu tiên một luồng dữ liệu rõ ràng, hợp đồng sự kiện dùng chung và các hàng đợi có giới hạn. Không thành phần nào được tin tưởng dữ liệu đầu vào chưa qua kiểm tra.
@@ -47,7 +65,7 @@ smart-campus-iot/
 └─ README.md
 ```
 
-`packages/contracts` là ranh giới quan trọng nhất: simulator và UI không được tự định nghĩa lại payload. Mọi thay đổi wire contract phải tăng `schemaVersion` và được review.
+`packages/contracts` chứa kiểu dữ liệu sự kiện dùng chung cho simulator, API và dashboard. Thay đổi phá vỡ wire contract cần tăng `schemaVersion` và được review.
 
 ## 3. Hợp đồng dữ liệu cốt lõi
 
@@ -80,20 +98,27 @@ Schema bắt buộc kiểm tra trước khi vào pipeline:
 ```json
 {
   "schemaVersion": 1,
+  "eventId": "3816d662-f669-4213-8460-5dcb6d3c6c7a",
   "type": "telemetry.update",
+  "occurredAtMs": 1791772800150,
   "data": {
+    "schemaVersion": 1,
+    "type": "telemetry",
+    "messageId": "0cbe3ee4-5cc1-4c5c-8e82-6bc87c81cf04",
     "sensorId": "srv-room-01-temp",
     "metric": "temperature_c",
     "value": 27.4,
     "unit": "celsius",
     "timestampMs": 1791772800000,
     "sequence": 1842,
-    "quality": "good"
+    "receivedAtMs": 1791772800150,
+    "quality": "good",
+    "isOutOfOrder": false
   }
 }
 ```
 
-Event cảnh báo dùng `type: "alert.open" | "alert.update" | "alert.resolved"` và tối thiểu có `alertId`, `dedupeKey`, `severity`, `rule`, `sensorId`, `openedAtMs`, `latestValue`. Cảnh báo được đẩy qua kênh ưu tiên cao hơn telemetry.
+Event cảnh báo dùng `type: "alert.open" | "alert.update" | "alert.resolved"` với các trường `id`, `dedupeKey`, `severity`, `rule`, `sensorId`, `openedAtMs` và `latestValue` trong `data`.
 
 ## 4. Rules engine cho MVP
 

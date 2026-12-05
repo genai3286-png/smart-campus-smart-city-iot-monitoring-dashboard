@@ -21,6 +21,7 @@ export interface PersistenceStatus {
   readonly state: "healthy" | "buffering" | "degraded";
   readonly bufferedEventCount: number;
   readonly observedAtMs: EpochMilliseconds;
+  readonly issue?: "redis_unavailable" | "backlog_limit";
 }
 
 export interface StreamStatus {

@@ -12,15 +12,20 @@
     "dev": "npm run build && npm start",
     "start": "tsx apps/api/src/main.ts",
     "build": "vite build apps/dashboard",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test apps/api/test/rules.test.ts apps/api/test/durable-ingestion.test.ts apps/api/test/mvp.test.ts",
+    "test:e2e": "node --import tsx --test apps/api/test/recovery.e2e.ts"
   },
   "dependencies": {
+    "ioredis": "^5.4.1",
+    "pg": "^8.13.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "@types/pg": "^8.11.11",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@types/ws": "^8.18.0",

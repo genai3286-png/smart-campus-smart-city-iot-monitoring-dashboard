@@ -25,12 +25,20 @@ export interface TelemetryMessage<M extends Metric = Metric> {
   readonly sequence: SequenceNumber;
 }
 
+/** Statistics from the earlier trusted points used to flag a reading. */
+export interface TelemetryAnomaly {
+  readonly sampleCount: number;
+  readonly mean: number;
+  readonly standardDeviation: number;
+}
+
 /** An accepted point enriched by the ingestion and rules pipeline. */
 export interface TelemetryRecord<M extends Metric = Metric>
   extends TelemetryMessage<M> {
   readonly receivedAtMs: EpochMilliseconds;
   readonly quality: DataQuality;
   readonly isOutOfOrder: boolean;
+  readonly anomaly?: TelemetryAnomaly;
 }
 
 export type TelemetryRejectionReason =

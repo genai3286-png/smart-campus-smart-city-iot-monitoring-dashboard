@@ -13,14 +13,52 @@ npm ci
 npm run dev
 ```
 
-Mở [dashboard local](http://127.0.0.1:3000). Simulator phát một mẫu nhiệt độ phòng máy chủ và một mẫu công suất điện Tòa A mỗi giây. Mỗi cảm biến lặp lại một chu kỳ qua các ngưỡng ở mục 4 rồi trở về mức bình thường.
+Mở [dashboard local](http://127.0.0.1:3000). Simulator phát một mẫu nhiệt độ phòng máy chủ và một mẫu công suất điện Tòa A mỗi giây. Ở mẫu thứ sáu của mỗi chu kỳ, cả hai cảm biến tạo điểm bất thường dưới ngưỡng cố định. Dashboard đánh dấu các điểm này bằng màu tím, rồi hiển thị cảnh báo ngưỡng khi simulator tiếp tục tăng giá trị.
 
 - `GET /api/health` kiểm tra API. `POST /api/telemetry` nhận JSON với `messageId` mới, `timestampMs` hiện tại và `sequence` lớn hơn mẫu gần nhất của cùng cảm biến. API kiểm tra cặp cảm biến, metric và đơn vị đo trước khi nhận mẫu.
-- `/ws` gửi `dashboard.snapshot` với tối đa 60 mẫu và 8 cảnh báo **cho mỗi cảm biến** khi kết nối, sau đó phát các sự kiện cập nhật. Hai biểu đồ dùng thời điểm API nhận mẫu.
+- `GET /api/metrics` trả số mẫu đã nhận và bị từ chối theo lý do. Log chỉ chứa mã lý do, với tối đa một dòng cho mỗi lý do trong 5 giây.
+- `/ws` gửi `dashboard.snapshot` với tối đa 60 mẫu và 8 cảnh báo **cho mỗi cảm biến**, sau đó phát các sự kiện cập nhật. Biểu đồ đặt mẫu gửi bù tại giờ đo. Mẫu có đồng hồ lệch dùng giờ nhận và biểu đồ giới hạn mọi điểm ở thời điểm API đã nhận.
 - Để kiểm tra kết nối lại, giữ dashboard mở, dừng API bằng Ctrl+C rồi chạy `npm start`. Dashboard giữ các điểm đang hiển thị khi mất kết nối và đồng bộ lại từ API khi kết nối thành công.
-- `npm run typecheck` kiểm tra TypeScript. `npm run build` tạo bản build dashboard.
+- `npm test` chạy các kiểm thử nhanh. `npm run typecheck` kiểm tra TypeScript. `npm run build` tạo bản build dashboard.
 
-Demo lưu dữ liệu trong RAM của API. Khi API khởi động lại, lịch sử bắt đầu lại. Các mục kiến trúc bên dưới mô tả MVP dự kiến, bao gồm PostgreSQL và Redis.
+Chế độ mặc định lưu dữ liệu trong RAM của API. Khi API khởi động lại, lịch sử bắt đầu lại. Bật chế độ dưới đây để giữ dữ liệu qua các lần khởi động.
+
+### Kịch bản simulator
+
+Đặt `$env:SIMULATOR_SCENARIO = "disconnect"` rồi chạy `npm run dev`, hoặc chạy lại `npm start` nếu đã build. Bỏ biến bằng `Remove-Item Env:SIMULATOR_SCENARIO` để trở về `mixed`.
+
+| Kịch bản | Hiện tượng quan sát |
+| --- | --- |
+| `mixed` | Lần lượt có mẫu bình thường, điểm bất thường và vượt ngưỡng. |
+| `normal` | Hai cảm biến dao động nhẹ dưới ngưỡng. |
+| `high` | Hai cảm biến lên mức nguy cấp rồi trở lại bình thường. |
+| `disconnect` | Cảm biến nhiệt độ ngắt trong 8 nhịp, công tơ điện tiếp tục gửi. Nhiệt độ gửi bù theo sequence khi kết nối lại. |
+| `noise` | Simulator gửi mẫu sai kiểu định kỳ. Bộ đếm từ chối tăng và biểu đồ chỉ nhận dữ liệu hợp lệ. |
+
+## Chạy với Redis và PostgreSQL
+
+Khởi động Docker Desktop rồi chạy từ thư mục repo trong PowerShell.
+
+```powershell
+docker compose -f infra/docker-compose.yml up -d --wait
+$env:DATABASE_URL = "postgresql://smart_campus:smart_campus_local@127.0.0.1:55432/smart_campus"
+$env:REDIS_URL = "redis://127.0.0.1:56379/0"
+npm run dev
+```
+
+Đây là cấu hình phát triển cho một tiến trình API, với hai cổng database chỉ mở trên loopback. Khi cả hai URL được đặt, API cần cả Redis và PostgreSQL ở lần khởi động. API áp dụng migration, ghi bù các mục còn trong Redis, rồi khôi phục lịch sử biểu đồ, cảnh báo và sequence.
+
+- Mẫu hợp lệ được đưa vào Redis Stream trước khi API trả `202` và phát WebSocket. Khi PostgreSQL gián đoạn trong lúc API đang chạy, worker giữ dữ liệu trong Redis và tự thử lại. Mỗi lô được xóa khỏi Redis sau khi giao dịch PostgreSQL hoàn tất.
+- Mục **Lưu trữ dữ liệu** trên dashboard hiển thị chế độ RAM, tình trạng ghi và số mẫu đang chờ. API cung cấp trạng thái qua `GET /api/health`, thuộc tính `persistence` trong `dashboard.snapshot` và sự kiện `system.persistence_status`. Một lô nhỏ đang chờ ghi trong chu kỳ bình thường vẫn có trạng thái `healthy`.
+- Khi Redis mất kết nối hoặc hàng đợi 10.000 mẫu đã đầy, API trả `503` kèm `Retry-After`. Khi thử lại, giữ nguyên `messageId` và payload. Phản hồi `409 duplicate_message` nghĩa là mẫu đó đã được nhận trong cửa sổ chống trùng.
+- Để thử phục hồi, dùng terminal thứ hai chạy `docker compose -f infra/docker-compose.yml stop postgres`. Dashboard chuyển sang **Đang lưu tạm** và số mẫu chờ tăng. Chạy `docker compose -f infra/docker-compose.yml start postgres` để ghi bù và quan sát trạng thái trở về **Hoạt động**.
+- Để quay lại chế độ RAM, dừng API, bỏ hai biến môi trường trong terminal bằng `Remove-Item Env:DATABASE_URL, Env:REDIS_URL`, rồi khởi động lại API.
+
+### Kiểm thử phục hồi tự động
+
+Chạy `npm run test:e2e` khi Docker Desktop đang chạy. Bài kiểm thử tạo Redis/PostgreSQL với cổng và volume riêng, gửi JSON sai và một đợt dữ liệu dồn, ngắt từng dịch vụ, rồi xác nhận phát lại cảnh báo, ghi bù không trùng và khôi phục lịch sử sau khi API khởi động lại. Tài nguyên kiểm thử được dọn khi kết thúc.
+
+GitHub Actions chạy typecheck, unit test, build và kiểm thử phục hồi khi có thay đổi trên nhánh MVP hoặc pull request vào `main`.
 
 ## 1. Nguyên tắc kiến trúc
 
@@ -28,26 +66,24 @@ Hệ thống ưu tiên một luồng dữ liệu rõ ràng, hợp đồng sự k
 
 ```mermaid
 flowchart LR
-  SIM[IoT Simulator] -->|Telemetry JSON| ING[Ingestion API]
-  ING --> VAL[Schema validation\n+UTC normalization + dedupe]
-  VAL --> ENG[Rules engine\n+threshold + sliding window]
-  ENG --> BUF[Durable buffer\nRedis Stream]
-  BUF --> DB[(PostgreSQL)]
-  ENG --> HUB[WebSocket hub]
-  HUB --> UI[React Command Center]
-  ENG --> ALERT[Alert aggregator\ndebounce + throttle]
-  ALERT --> HUB
+  SIM[IoT Simulator] -->|Mẫu JSON| ING[Kiểm tra schema và chống trùng]
+  ING --> ENG[Ngưỡng cố định và sliding window]
+  ENG -->|Chế độ lưu trữ| BUF[Redis Stream]
+  BUF -->|Ghi theo lô| DB[(PostgreSQL)]
+  BUF -->|Đã nhận mẫu| HUB[WebSocket]
+  ENG -->|Chế độ RAM| HUB
+  HUB --> UI[React Dashboard]
 ```
 
 ### Quyết định nền tảng
 
 - **Monorepo TypeScript**: cùng kiểu dữ liệu cho simulator, backend và frontend.
-- **Backend**: Node.js, Fastify/Express, WebSocket (`ws` hoặc Socket.IO), Zod/Ajv để xác thực schema.
+- **Backend**: HTTP trên Node.js, thư viện `ws` và xác thực telemetry dựa trên cấu hình từng cảm biến.
 - **Frontend**: React + TypeScript; biểu đồ đọc state đã được giới hạn kích thước.
 - **Lưu trữ**: PostgreSQL là nguồn dữ liệu chính; Redis Stream là bộ đệm bền vững khi database chậm hoặc tạm mất kết nối.
 - **Thời gian**: tất cả timestamp trên wire và database là Unix epoch milliseconds UTC (`timestampMs`). Không dùng giờ cục bộ để so sánh hay sắp xếp.
 
-## 2. Cấu trúc repo sẽ dựng
+## 2. Cấu trúc repo
 
 ```text
 smart-campus-iot/
@@ -92,7 +128,7 @@ Schema bắt buộc kiểm tra trước khi vào pipeline:
 - `sensorId`, `metric`, `unit` phải thuộc allow-list đã đăng ký.
 - `value` phải là số hữu hạn và nằm trong miền vật lý hợp lệ; JSON thiếu trường, sai kiểu hoặc thừa cấu trúc quan trọng bị từ chối.
 - `timestampMs` là số nguyên UTC. Server ghi nhận thêm `receivedAtMs`; dữ liệu lệch quá xa được gắn cờ, không âm thầm sửa thời gian gốc.
-- `sequence` tăng dần theo sensor. Event đến trễ vẫn có thể lưu lịch sử, nhưng không được ghi đè điểm mới hơn trên biểu đồ realtime.
+- `sequence` tăng dần theo cảm biến. API trả `409 out_of_order` khi mẫu đến sau có sequence cũ. Mẫu gửi bù hợp lệ giữ nguyên timestamp đo.
 
 ### Event backend phát cho dashboard
 
@@ -121,6 +157,10 @@ Schema bắt buộc kiểm tra trước khi vào pipeline:
 
 Event cảnh báo dùng `type: "alert.open" | "alert.update" | "alert.resolved"` với các trường `id`, `dedupeKey`, `severity`, `rule`, `sensorId`, `openedAtMs` và `latestValue` trong `data`.
 
+Dashboard kết nối lại bằng `/ws?after=<eventId>`. Thuộc tính `alertReplay` của snapshot chứa cursor mới, các sự kiện còn trong vùng đệm 128 sự kiện và cờ `complete`. Nếu cursor hết hạn, dashboard đồng bộ trạng thái mới nhất và thông báo về phần lịch sử vượt vùng đệm.
+
+Mẫu bất thường có thêm trường tùy chọn `anomaly` trong `data` của `telemetry.update` và trong lịch sử của `dashboard.snapshot`. Trường này chứa `sampleCount`, `mean` và `standardDeviation` của cửa sổ tham chiếu. Cảnh báo tương ứng có `rule: "statistical_anomaly"`.
+
 ## 4. Rules engine cho MVP
 
 Hai metric khởi tạo và ngưỡng mặc định (để demo, phải đưa vào cấu hình trước production):
@@ -130,45 +170,45 @@ Hai metric khởi tạo và ngưỡng mặc định (để demo, phải đưa v�
 | `temperature_c` | `srv-room-01-temp` | >= 28 C | >= 32 C | 10 mẫu / 60 giây |
 | `power_kw` | `building-a-main-power` | >= 12 kW | >= 15 kW | 10 mẫu / 60 giây |
 
-Thứ tự xử lý một điểm đo:
+Thứ tự xử lý một điểm đo trong bản demo:
 
 1. Validate JSON, chuẩn hóa UTC và dedupe theo `messageId`.
-2. Ghi vào ring buffer theo `sensorId + metric`; chỉ giữ đủ dữ liệu cho sliding window.
-3. Đánh giá ngưỡng tức thời và bất thường thống kê (chỉ khi window có ít nhất 5 mẫu; điểm lệch `>= 3` độ lệch chuẩn được gắn `anomaly`).
-4. Gom cảnh báo theo `dedupeKey = sensorId:metric:rule`; debounce 5 giây và throttle các lần update tiếp theo để tránh alert storm.
-5. Đưa telemetry vào buffer bền vững, phát realtime cho client, rồi worker ghi database theo batch.
+2. So sánh mẫu hợp lệ với tối đa 10 mẫu tin cậy trước đó của cùng cảm biến trong 60 giây gần nhất, tính theo thời điểm API nhận mẫu. Cần ít nhất 5 mẫu tham chiếu.
+3. Gắn `anomaly` khi độ lệch tuyệt đối đạt cả 3 lần độ lệch chuẩn mẫu và biên tối thiểu của cảm biến (0,5 °C hoặc 0,5 kW). Mẫu có timestamp lệch trên 30 giây được đánh dấu `suspect` và được loại khỏi phép tính thống kê.
+4. Cập nhật cửa sổ tham chiếu bằng mẫu vừa nhận nếu mẫu tin cậy. Phát telemetry và đánh giá hai nhóm cảnh báo độc lập.
+5. Mở cảnh báo và nâng mức ngay. Đóng hoặc hạ mức khi có thêm mẫu xác nhận tín hiệu đã hạ trong ít nhất 2 giây. Các cập nhật cùng cảnh báo được gộp, tối đa một lần gửi mỗi 5 giây.
 
-Không dùng thuật toán thống kê để che lấp một giá trị vượt ngưỡng: vượt ngưỡng luôn mở hoặc cập nhật cảnh báo ngay.
+Ngưỡng cố định được đánh giá ngay khi mẫu được chấp nhận, kể cả khi cửa sổ còn thiếu mẫu hoặc mẫu mang nhãn `suspect`.
 
 ## 5. Khả năng chịu lỗi bắt buộc
 
 | Rủi ro | Hành vi cần có từ đầu |
 | --- | --- |
-| Sensor hoặc mạng mất kết nối | UI chuyển `reconnecting`, hiển thị dữ liệu cuối cùng là `stale`; reconnect exponential backoff có jitter. Simulator cần hỗ trợ gửi lại từ `sequence` gần nhất. |
+| Sensor hoặc mạng mất kết nối | Dashboard phân biệt quá hạn từng cảm biến với mất WebSocket và giữ mẫu cuối. WebSocket kết nối lại với backoff có jitter. Simulator gửi bù mẫu đã giữ theo sequence. |
 | JSON lỗi hoặc dữ liệu rác | Chặn tại ingress, log lý do đã được sanitize, tăng metric `telemetry_rejected_total`; không broadcast dữ liệu lỗi. |
 | Nhiều WebSocket event cùng lúc | Xử lý theo hàng đợi tuần tự theo sensor/metric và bỏ event đã cũ theo `sequence`/`timestampMs`. |
-| Browser tăng bộ nhớ | Dashboard giữ FIFO tối đa **300 điểm/series** và một bounded message queue; dọn listener/timer khi unmount. |
+| Browser tăng bộ nhớ | Dashboard giữ FIFO **60 điểm/cảm biến**, xử lý event theo lô tối đa 256 mục và dọn listener/timer khi unmount. |
 | Alert storm | Aggregate ở server theo `dedupeKey`; telemetry có thể batch, alert không được đánh rơi. |
-| PostgreSQL không sẵn sàng | Mở circuit breaker; ghi vào Redis Stream trước, worker retry với exponential backoff. Chỉ báo `persistenceDegraded` khi buffer gần ngưỡng. |
-| Client chậm | Mỗi connection có outbound queue giới hạn; có thể drop telemetry cũ nhưng không drop event alert hoặc trạng thái hệ thống. |
+| PostgreSQL không sẵn sàng | API xếp mẫu vào Redis Stream. Worker thử lại theo khoảng chờ tăng dần. `/api/health` báo `degraded` khi Redis lỗi hoặc hàng đợi đạt 80% sức chứa. |
+| Client chậm | Có thể bỏ qua điểm đo khi socket bị nghẽn. Với cảnh báo hoặc trạng thái, API đóng socket để dashboard đồng bộ snapshot và phát lại cảnh báo còn trong vùng đệm. |
 
 ## 6. Mô hình dữ liệu tối thiểu
 
 ```text
-sensors(id, name, location, metric, unit, is_active, created_at_ms)
-telemetry(id, message_id, sensor_id, metric, value, unit, timestamp_ms, received_at_ms, sequence, quality)
-alerts(id, dedupe_key, sensor_id, metric, rule, severity, status, opened_at_ms, updated_at_ms, resolved_at_ms, latest_value, occurrences)
+sensors(id, name, location, metric, unit)
+telemetry(message_id, sensor_id, sequence, timestamp_ms, received_at_ms, payload)
+alerts(id, sensor_id, dedupe_key, status, updated_at_ms, payload)
 ```
 
-Index bắt buộc: `telemetry(sensor_id, timestamp_ms DESC)`, unique `telemetry(message_id)`, và `alerts(dedupe_key, status)`. Tầng API không được trả toàn bộ lịch sử; truy vấn lịch sử luôn có time range và limit.
+PostgreSQL lưu bản ghi đầy đủ trong cột `payload` kiểu JSONB. `message_id` và cặp `(sensor_id, sequence)` đều có ràng buộc unique. Các cột riêng phục vụ tra cứu theo cảm biến và thời gian. WebSocket khôi phục tối đa 60 mẫu và 8 cảnh báo mỗi cảm biến.
 
-## 7. Mốc triển khai đầu tiên
+## 7. Phạm vi MVP
 
-1. **Contracts** - Khởi tạo `packages/contracts`, schema telemetry/event và unit test cho input hợp lệ, invalid JSON, timestamp lệch, duplicate, out-of-order.
-2. **Backend + simulator** - Dựng ingestion, Redis/PostgreSQL local, worker persistence, WebSocket hub; simulator phát 2 sensor cùng kịch bản normal/high/disconnect/noise.
-3. **Rules** - Ring buffer, threshold, sliding window, alert dedupe/debounce và kiểm thử alert storm.
-4. **Dashboard** - Connection badge, hai chart FIFO, panel cảnh báo, trạng thái stale/reconnecting và cleanup listener.
-5. **E2E** - Chạy simulator, ngắt DB, bơm JSON sai và burst event; xác nhận dashboard vẫn phản hồi và dữ liệu được replay khi DB hồi phục.
+- **Contracts và API** chia sẻ kiểu sự kiện, xác thực mẫu và đo số lần từ chối theo lý do.
+- **Backend và simulator** phát hai cảm biến theo năm kịch bản, xếp mẫu hợp lệ vào Redis và ghi bù theo lô vào PostgreSQL.
+- **Rules** phát hiện vượt ngưỡng, bất thường và gộp dao động nhanh quanh ngưỡng.
+- **Dashboard** giữ biểu đồ có giới hạn, phân biệt quá hạn từng cảm biến, đồng bộ lại cảnh báo và hiển thị trạng thái lưu trữ.
+- **Kiểm thử** bao gồm tải dồn, Redis/PostgreSQL gián đoạn, mẫu sai, mẫu trùng và việc khôi phục sau khi API khởi động lại.
 
 ## 8. Phân công theo blueprint
 

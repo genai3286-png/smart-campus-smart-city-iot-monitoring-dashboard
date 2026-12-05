@@ -11,6 +11,7 @@ interface DemoSensorConfig<M extends Metric> {
   readonly criticalAbove: number;
   readonly minValue: number;
   readonly maxValue: number;
+  readonly minAnomalyDeviation: number;
 }
 
 export const DEMO_SENSORS = {
@@ -24,7 +25,8 @@ export const DEMO_SENSORS = {
     warningAbove: 28,
     criticalAbove: 32,
     minValue: -40,
-    maxValue: 100
+    maxValue: 100,
+    minAnomalyDeviation: 0.5
   },
   power_kw: {
     id: "building-a-main-power",
@@ -36,7 +38,8 @@ export const DEMO_SENSORS = {
     warningAbove: 12,
     criticalAbove: 15,
     minValue: 0,
-    maxValue: 1000
+    maxValue: 1000,
+    minAnomalyDeviation: 0.5
   }
 } as const satisfies { [M in Metric]: DemoSensorConfig<M> };
 

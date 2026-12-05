@@ -19,11 +19,20 @@ export type TelemetryUpdateEvent = RealtimeEvent<
 export type AlertOpenEvent = RealtimeEvent<"alert.open", Alert>;
 export type AlertUpdateEvent = RealtimeEvent<"alert.update", Alert>;
 export type AlertResolvedEvent = RealtimeEvent<"alert.resolved", Alert>;
+export type AlertRealtimeEvent = AlertOpenEvent | AlertUpdateEvent | AlertResolvedEvent;
+
+export interface AlertReplay {
+  readonly cursor?: UUID;
+  readonly complete: boolean;
+  readonly events: readonly AlertRealtimeEvent[];
+}
 
 /** Bounded state sent first whenever a dashboard connects. */
 export type DashboardSnapshotEvent = RealtimeEvent<"dashboard.snapshot", {
   readonly telemetry: readonly TelemetryRecord[];
   readonly alerts: readonly Alert[];
+  readonly persistence?: PersistenceStatus;
+  readonly alertReplay?: AlertReplay;
 }>;
 
 export type ComponentStatusEvent = RealtimeEvent<
@@ -40,8 +49,6 @@ export type PersistenceStatusEvent = RealtimeEvent<
 export type DashboardEvent =
   | DashboardSnapshotEvent
   | TelemetryUpdateEvent
-  | AlertOpenEvent
-  | AlertUpdateEvent
-  | AlertResolvedEvent
+  | AlertRealtimeEvent
   | ComponentStatusEvent
   | PersistenceStatusEvent;

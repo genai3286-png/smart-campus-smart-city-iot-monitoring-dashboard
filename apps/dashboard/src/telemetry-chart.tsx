@@ -6,7 +6,14 @@ const clock = new Intl.DateTimeFormat("vi-VN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
 });
 
-function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, points: readonly TelemetryRecord[]) {
+export function projectTimeline(points: readonly TelemetryRecord[]) {
+  return points.map((point) => ({
+    ...point,
+    plotAtMs: point.quality === "good" ? Math.min(point.timestampMs, point.receivedAtMs) : point.receivedAtMs
+  })).sort((a, b) => a.plotAtMs - b.plotAtMs || a.sequence - b.sequence);
+}
+
+function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, readings: readonly TelemetryRecord[]) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (width < 120 || height < 100) return;
@@ -23,6 +30,7 @@ function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, points: readon
   const right = width - 20;
   const top = 16;
   const bottom = height - 32;
+  const points = projectTimeline(readings);
   const values = points.map((point) => point.value);
   const { warningAbove, criticalAbove } = sensor;
   const stepSize = criticalAbove - warningAbove;
@@ -42,8 +50,8 @@ function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, points: readon
     ctx.stroke();
   }
 
-  const end = points.at(-1)?.receivedAtMs ?? Date.now();
-  const start = Math.min(end - (TELEMETRY_LIMIT - 1) * 1000, points[0]?.receivedAtMs ?? end);
+  const end = points.at(-1)?.plotAtMs ?? Date.now();
+  const start = Math.min(end - (TELEMETRY_LIMIT - 1) * 1000, points[0]?.plotAtMs ?? end);
   const x = (time: number) => left + (time - start) / (end - start) * (right - left);
 
   const ticks = width < 440 ? 2 : 4;
@@ -70,8 +78,8 @@ function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, points: readon
   if (!last) return;
   const first = points[0];
   const trace = () => {
-    ctx.moveTo(x(first.receivedAtMs), y(first.value));
-    for (const point of points) ctx.lineTo(x(point.receivedAtMs), y(point.value));
+    ctx.moveTo(x(first.plotAtMs), y(first.value));
+    for (const point of points) ctx.lineTo(x(point.plotAtMs), y(point.value));
   };
 
   const fill = ctx.createLinearGradient(0, top, 0, bottom);
@@ -80,8 +88,8 @@ function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, points: readon
   ctx.fillStyle = fill;
   ctx.beginPath();
   trace();
-  ctx.lineTo(x(last.receivedAtMs), bottom);
-  ctx.lineTo(x(first.receivedAtMs), bottom);
+  ctx.lineTo(x(last.plotAtMs), bottom);
+  ctx.lineTo(x(first.plotAtMs), bottom);
   ctx.closePath();
   ctx.fill();
 
@@ -94,8 +102,19 @@ function drawChart(canvas: HTMLCanvasElement, sensor: DemoSensor, points: readon
   ctx.stroke();
   ctx.fillStyle = "#a7efff";
   ctx.beginPath();
-  ctx.arc(x(last.receivedAtMs), y(last.value), 4, 0, 2 * Math.PI);
+  ctx.arc(x(last.plotAtMs), y(last.value), 4, 0, 2 * Math.PI);
   ctx.fill();
+
+  for (const point of points) {
+    if (!point.anomaly) continue;
+    ctx.beginPath();
+    ctx.arc(x(point.plotAtMs), y(point.value), 5, 0, 2 * Math.PI);
+    ctx.fillStyle = "#ceb4ff";
+    ctx.fill();
+    ctx.strokeStyle = "#111c30";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
 }
 
 export function TelemetryChart({ sensor, points }: {
@@ -115,5 +134,5 @@ export function TelemetryChart({ sensor, points }: {
   }, [points, sensor]);
 
   return <canvas ref={chart} className="telemetry-chart" role="img"
-    aria-label={`${sensor.label} theo thời gian nhận mẫu (${sensor.unitLabel})`} />;
+    aria-label={`${sensor.label} theo thời điểm đo (${sensor.unitLabel}), điểm bất thường màu tím`} />;
 }
